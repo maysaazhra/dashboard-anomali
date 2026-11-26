@@ -43,8 +43,8 @@ def load_data(isi: bytes) -> pd.DataFrame:
     if kurang:
         raise ValueError(f"Kolom tidak ditemukan: {', '.join(kurang)}. "
                          "Pastikan file adalah ekspor FASIH Mikro Anomali (Grouped).")
-    df = df[df["No"] != "(1)"].drop_duplicates(subset=df.columns[:18])
-    df = df.drop(columns=KOLOM_IDENTITAS, errors="ignore").replace("-", pd.NA)
+    df = df[df["No"] != "(1)"].replace("-", pd.NA).drop_duplicates(subset=df.columns[:18])
+    df = df.drop(columns=KOLOM_IDENTITAS, errors="ignore")
     df["jenis"] = df["Daftar Anomali"].str.findall(r"Anomali ([UK])\w+ (\d+)").apply(
         lambda x: ["".join(t) for t in x] if isinstance(x, list) else [])
     data = df.explode("jenis").dropna(subset=["jenis"])
