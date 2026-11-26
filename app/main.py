@@ -6,19 +6,50 @@ from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .analisis import PILIHAN, ekspor_excel, judul, load_data, persen_sudah, rekap, ringkasan, statistik
+from .analisis import (
+    PILIHAN,
+    ekspor_excel,
+    judul,
+    load_data,
+    persen_sudah,
+    rekap,
+    ringkasan,
+    ringkasan_deskriptif,
+    statistik,
+)
+from .database import (
+    activate_dataset,
+    delete_dataset,
+    get_db_info,
+    init_db,
+    list_datasets,
+    load_active_dataset,
+    save_dataset,
+)
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAKS_UKURAN = 50 * 1024 * 1024  # 50 MB
 STATE: dict = {}
 
+init_db()
+
 app = FastAPI(title="Dashboard Statistik Anomali SE2026")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
+def _muat_dari_db() -> bool:
+    loaded = load_active_dataset()
+    if not loaded:
+        STATE.clear()
+        return False
+    df, meta = loaded
+    STATE.update(data=df, id=meta["id"], file=meta["file"], waktu=meta["waktu"])
+    return True
+
+
 def ambil_data(kec: str | None = None):
     """Data yang sedang dipakai, difilter ke satu kecamatan bila kec diisi."""
-    if "data" not in STATE:
+    if "data" not in STATE and not _muat_dari_db():
         raise HTTPException(409, "Belum ada data. Upload file Excel FASIH terlebih dahulu di halaman Beranda.")
     data = STATE["data"]
     if not kec:
@@ -52,7 +83,9 @@ def api_upload(file: UploadFile):
         raise HTTPException(400, str(e))
     except Exception:
         raise HTTPException(400, "File tidak bisa dibaca sebagai Excel. Pastikan file tidak rusak.")
-    STATE.update(data=data, file=file.filename, waktu=datetime.now().strftime("%d-%m-%Y %H:%M"))
+    waktu = datetime.now().strftime("%d-%m-%Y %H:%M")
+    dataset_id = save_dataset(data, file.filename, waktu)
+    STATE.update(data=data, id=dataset_id, file=file.filename, waktu=waktu)
     return api_ringkasan()
 
 
@@ -92,6 +125,33 @@ def api_rekap(kec: str | None = None):
         for x in baris:
             x["kode"] = kode[x["label"]]
     return {"wilayah": "Desa" if nama_kec else "Kecamatan", "persen_sudah": persen_sudah(data), "data": baris}
+
+
+@app.get("/api/deskriptif")
+def api_deskriptif(kec: str | None = None):
+    data, nama_kec = ambil_data(kec)
+    return {"wilayah": nama_kec or "Kab. Banyumas", "dimensi": ringkasan_deskriptif(data, nama_kec)}
+
+
+@app.get("/api/datasets")
+def api_datasets():
+    return {"database": get_db_info(), "datasets": list_datasets()}
+
+
+@app.post("/api/datasets/{dataset_id}/activate")
+def api_activate_dataset(dataset_id: int):
+    if not activate_dataset(dataset_id):
+        raise HTTPException(404, "Dataset tidak ditemukan")
+    _muat_dari_db()
+    return api_ringkasan()
+
+
+@app.delete("/api/datasets/{dataset_id}")
+def api_delete_dataset(dataset_id: int):
+    if not delete_dataset(dataset_id):
+        raise HTTPException(404, "Dataset tidak ditemukan")
+    _muat_dari_db()
+    return {"ok": True, "datasets": list_datasets()}
 
 
 @app.get("/api/ekspor")

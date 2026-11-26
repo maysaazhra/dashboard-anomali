@@ -64,6 +64,99 @@ def angka(x: float, d: int = 0) -> str:
     return f"{x:,.{d}f}".replace(",", "_").replace(".", ",").replace("_", ".")
 
 
+def _format_nilai(v: float) -> int | float:
+    return int(v) if float(v).is_integer() else round(float(v), 2)
+
+
+def hitung_statistik_deskriptif(s: pd.Series, unit: str, sertakan_label_outlier: bool = True) -> dict:
+    """Hitung ukuran pemusatan, penyebaran, bentuk distribusi, dan deteksi outlier (Tukey's Fences)."""
+    s = pd.to_numeric(s, errors="coerce").dropna()
+    n = int(len(s))
+    if n == 0:
+        return {
+            "unit": unit, "n": 0, "total": 0,
+            "mean": 0.0, "median": 0.0, "modus": [], "modus_teks": "-",
+            "min": 0.0, "max": 0.0, "range": 0.0,
+            "q1": 0.0, "q3": 0.0, "iqr": 0.0,
+            "varians": 0.0, "std": 0.0, "cv": 0.0,
+            "skewness": 0.0, "kurtosis": 0.0, "bentuk_distribusi": "Tidak ada data",
+            "batas_bawah": 0.0, "batas_atas": 0.0,
+            "outlier_tinggi": [], "outlier_rendah": [],
+        }
+
+    mean_raw = float(s.mean())
+    median_raw = float(s.median())
+    q1_raw = float(s.quantile(0.25))
+    q3_raw = float(s.quantile(0.75))
+    iqr_raw = q3_raw - q1_raw
+    min_raw = float(s.min())
+    max_raw = float(s.max())
+    var_raw = float(s.var(ddof=1)) if n > 1 else 0.0
+    std_raw = float(s.std(ddof=1)) if n > 1 else 0.0
+    cv_raw = (std_raw / mean_raw * 100.0) if (n > 1 and mean_raw > 0) else 0.0
+    skew_raw = float(s.skew()) if (n > 2 and std_raw > 0) else 0.0
+    kurt_raw = float(s.kurt()) if (n > 3 and std_raw > 0) else 0.0
+
+    # Modus: nilai yang paling sering muncul (hanya bermakna jika frekuensi > 1)
+    vc = s.value_counts()
+    max_freq = int(vc.iloc[0])
+    if max_freq > 1:
+        modus_vals = [_format_nilai(v) for v in vc[vc == max_freq].index.tolist()[:3]]
+        modus_teks = ", ".join(angka(v, 0 if isinstance(v, int) else 2) for v in modus_vals) + f" ({max_freq}×)"
+    else:
+        modus_vals = []
+        modus_teks = "Tidak ada (nilai unik)"
+
+    if abs(skew_raw) < 0.5:
+        bentuk = "Simetris (mendekati normal)"
+    elif skew_raw >= 0.5:
+        bentuk = "Menceng kanan (positif)"
+    else:
+        bentuk = "Menceng kiri (negatif)"
+
+    batas_bawah = q1_raw - 1.5 * iqr_raw
+    batas_atas = q3_raw + 1.5 * iqr_raw
+
+    if sertakan_label_outlier:
+        out_hi = [
+            {"label": str(idx), "nilai": _format_nilai(val)}
+            for idx, val in s[s > batas_atas].sort_values(ascending=False).items()
+        ]
+        out_lo = [
+            {"label": str(idx), "nilai": _format_nilai(val)}
+            for idx, val in s[s < batas_bawah].sort_values(ascending=True).items()
+        ]
+    else:
+        out_hi = [{"label": f"{int((s > batas_atas).sum())} {unit}", "nilai": _format_nilai(s[s > batas_atas].max())}] if (s > batas_atas).any() else []
+        out_lo = [{"label": f"{int((s < batas_bawah).sum())} {unit}", "nilai": _format_nilai(s[s < batas_bawah].min())}] if (s < batas_bawah).any() else []
+
+    return {
+        "unit": unit,
+        "n": n,
+        "total": _format_nilai(float(s.sum())),
+        "mean": round(mean_raw, 2),
+        "median": round(median_raw, 2),
+        "modus": modus_vals,
+        "modus_teks": modus_teks,
+        "min": _format_nilai(min_raw),
+        "max": _format_nilai(max_raw),
+        "range": _format_nilai(max_raw - min_raw),
+        "q1": round(q1_raw, 2),
+        "q3": round(q3_raw, 2),
+        "iqr": round(iqr_raw, 2),
+        "varians": round(var_raw, 2),
+        "std": round(std_raw, 2),
+        "cv": round(cv_raw, 2),
+        "skewness": round(skew_raw, 3),
+        "kurtosis": round(kurt_raw, 3),
+        "bentuk_distribusi": bentuk,
+        "batas_bawah": round(batas_bawah, 2),
+        "batas_atas": round(batas_atas, 2),
+        "outlier_tinggi": out_hi,
+        "outlier_rendah": out_lo,
+    }
+
+
 def frekuensi(s: pd.Series, urutan: list | None = None) -> list[dict]:
     c = s.value_counts()
     if urutan:
@@ -72,9 +165,39 @@ def frekuensi(s: pd.Series, urutan: list | None = None) -> list[dict]:
 
 
 def deskripsi(s: pd.Series, unit: str) -> str:
-    d = s.describe()
-    return (f"Rata-rata {angka(d['mean'], 2)} anomali per {unit} (median {angka(d['50%'])}, "
-            f"simpangan baku {angka(d['std'], 2)}, minimum {angka(d['min'])}, maksimum {angka(d['max'])}).")
+    st = hitung_statistik_deskriptif(s, unit, sertakan_label_outlier=(unit != "assignment"))
+    teks = (
+        f"Rata-rata {angka(st['mean'], 2)} anomali per {unit} "
+        f"(median {angka(st['median'], 2)}, Q1–Q3: {angka(st['q1'], 2)}–{angka(st['q3'], 2)}, "
+        f"IQR {angka(st['iqr'], 2)}, simpangan baku {angka(st['std'], 2)}, "
+        f"varians {angka(st['varians'], 2)}, CV {angka(st['cv'], 1)}%, "
+        f"rentang {angka(st['min'])}–{angka(st['max'])}, skewness {angka(st['skewness'], 2)})."
+    )
+    if st["outlier_tinggi"] and unit != "assignment":
+        daftar = ", ".join(f"{o['label']} ({angka(o['nilai'])})" for o in st["outlier_tinggi"][:3])
+        teks += f" Outlier tinggi (Tukey > {angka(st['batas_atas'], 1)}): {daftar}."
+    return teks
+
+
+def ringkasan_deskriptif(data: pd.DataFrame, nama_kec: str | None = None) -> list[dict]:
+    """Kumpulan tabel statistik deskriptif lengkap untuk berbagai dimensi analisis."""
+    wilayah_col = "nama_desa" if nama_kec else "kecamatan"
+    wilayah_judul = "Jumlah Anomali per Desa" if nama_kec else "Jumlah Anomali per Kecamatan"
+    unit_wil = "desa" if nama_kec else "kecamatan"
+
+    dimensi = [
+        ("wilayah", wilayah_judul, data[wilayah_col].value_counts(), unit_wil, True),
+        ("jenis", "Jumlah Anomali per Jenis (U1–U8, K1–K7)", data["nama_jenis"].value_counts(), "jenis", True),
+        ("per_assignment", "Beban Anomali per Assignment", data.groupby("Assignment ID").size(), "assignment", False),
+        ("progres_persen", f"Persentase Selesai per {unit_wil.title()} (%)", rekap(data, wilayah_col).set_index("label")["persen_sudah"], unit_wil, True),
+    ]
+    if not nama_kec:
+        dimensi.insert(1, ("desa", "Jumlah Anomali per Desa/Kelurahan", data["desa"].value_counts(), "desa", True))
+
+    return [
+        {"id": key, "judul": title, **hitung_statistik_deskriptif(series, unit, label_out)}
+        for key, title, series, unit, label_out in dimensi
+    ]
 
 
 def rekap(data: pd.DataFrame, kolom: str) -> pd.DataFrame:
@@ -179,7 +302,7 @@ def statistik(data: pd.DataFrame, pilihan: str, nama_kec: str | None = None) -> 
 
 
 def ekspor_excel(data: pd.DataFrame, nama_kec: str | None = None) -> bytes:
-    """Rekap monitoring per wilayah dan per jenis anomali dalam satu file Excel."""
+    """Rekap monitoring per wilayah, per jenis anomali, dan statistik deskriptif dalam satu file Excel."""
     header = {"label": "", "anomali": "Jumlah anomali", "assignment": "Jumlah assignment",
               "sudah": "Sudah ditindaklanjuti", "belum": "Belum ditindaklanjuti", "persen_sudah": "% sudah"}
     kolom = list(header)
@@ -189,4 +312,32 @@ def ekspor_excel(data: pd.DataFrame, nama_kec: str | None = None) -> bytes:
                                ("Rekap jenis anomali", "nama_jenis", "Jenis anomali")]:
             rekap(data, k)[kolom].rename(columns={**header, "label": label}).to_excel(w, sheet_name=nama, index=False)
             w.sheets[nama].column_dimensions["A"].width = 48
+
+        desk_rows = []
+        for d in ringkasan_deskriptif(data, nama_kec):
+            out_hi = ", ".join(f"{o['label']} ({o['nilai']})" for o in d["outlier_tinggi"]) or "-"
+            desk_rows.append({
+                "Dimensi": d["judul"],
+                "N Unit": d["n"],
+                "Total": d["total"],
+                "Mean": d["mean"],
+                "Median (Q2)": d["median"],
+                "Modus": d["modus_teks"],
+                "Min": d["min"],
+                "Max": d["max"],
+                "Range": d["range"],
+                "Q1": d["q1"],
+                "Q3": d["q3"],
+                "IQR": d["iqr"],
+                "Varians (s2)": d["varians"],
+                "Simpangan Baku (s)": d["std"],
+                "Koef. Variasi (%)": d["cv"],
+                "Skewness": d["skewness"],
+                "Kurtosis": d["kurtosis"],
+                "Bentuk Distribusi": d["bentuk_distribusi"],
+                "Batas Atas Tukey": d["batas_atas"],
+                "Outlier Tinggi": out_hi,
+            })
+        pd.DataFrame(desk_rows).to_excel(w, sheet_name="Statistik Deskriptif", index=False)
+        w.sheets["Statistik Deskriptif"].column_dimensions["A"].width = 38
     return buf.getvalue()

@@ -36,7 +36,7 @@ async function getJSON(path, options) {
   const res = await fetch(path, options);
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
-    try { msg = (await res.json()).detail || msg; } catch (_) {}
+    try { msg = (await res.json()).detail || msg; } catch (_) { }
     throw Object.assign(new Error(msg), { status: res.status });
   }
   return res.json();
@@ -86,7 +86,7 @@ function applyTheme(theme) {
           c.options.scales.y.ticks.color = isDark ? '#cbd5e1' : '#475569';
         }
         c.update('none');
-      } catch (_) {}
+      } catch (_) { }
     });
   }
 }
@@ -301,7 +301,7 @@ async function renderDualHighlights(r) {
         `;
       }).join('');
     }
-  } catch (_) {}
+  } catch (_) { }
 
   // 2. Render Kategori Anomali Breakdown
   try {
@@ -324,7 +324,7 @@ async function renderDualHighlights(r) {
         `;
       }).join('');
     }
-  } catch (_) {}
+  } catch (_) { }
 }
 
 function tampilRingkasan(r) {
@@ -386,6 +386,7 @@ async function initBeranda() {
     form.append('file', file);
     try {
       tampilRingkasan(await getJSON('/api/upload', { method: 'POST', body: form }));
+      await muatRiwayatDb();
     } catch (err) {
       showError(err, 'Upload gagal');
     } finally {
@@ -417,6 +418,101 @@ async function initBeranda() {
   } catch (err) {
     if (err.status !== 409) showError(err);
     statusData(null);
+  }
+
+  await muatRiwayatDb();
+}
+
+async function muatRiwayatDb() {
+  const wrap = $('riwayat-db');
+  const tabel = $('tabel-riwayat-db');
+  const info = $('info-db');
+  if (!wrap || !tabel) return;
+
+  try {
+    const res = await getJSON('/api/datasets');
+    const list = res.datasets || [];
+    const db = res.database || {};
+    if (info) {
+      info.textContent = db.configured
+        ? 'Tersimpan persisten di NeonDB (PostgreSQL).'
+        : 'DATABASE_URL belum diatur — data saat ini hanya tersimpan sementara di memori server.';
+    }
+
+    if (!list.length) {
+      wrap.hidden = db.configured !== false;
+      if (db.configured === false) {
+        tabel.innerHTML = '';
+      }
+      return;
+    }
+
+    wrap.hidden = false;
+    tabel.innerHTML = `<table>
+      <thead>
+        <tr>
+          <th>Nama File</th>
+          <th class="num">Anomali</th>
+          <th class="num">Assignment</th>
+          <th>Waktu Upload</th>
+          <th>Status</th>
+          <th class="num">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${list.map(d => `
+          <tr>
+            <td style="font-weight:600;">${esc(d.file)}</td>
+            <td class="num">${fmt(d.n_anomali)}</td>
+            <td class="num">${fmt(d.n_assignment)}</td>
+            <td>${esc(d.waktu)}</td>
+            <td>${d.aktif
+              ? '<span style="color:var(--emerald-600); font-weight:700;">Aktif</span>'
+              : '<span style="color:var(--text-muted);">Tersimpan</span>'}</td>
+            <td class="num" style="white-space:nowrap;">
+              ${d.aktif ? '' : `<button type="button" class="btn-kamus" data-aktifkan="${d.id}" style="margin-right:0.35rem;">Pakai</button>`}
+              <button type="button" class="btn-kamus" data-hapus="${d.id}" style="color:var(--rose-500);">Hapus</button>
+            </td>
+          </tr>
+        `).join('')}
+      </tbody>
+    </table>`;
+
+    tabel.querySelectorAll('[data-aktifkan]').forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          tampilRingkasan(await getJSON(`/api/datasets/${btn.dataset.aktifkan}/activate`, { method: 'POST' }));
+          await muatRiwayatDb();
+        } catch (err) {
+          showError(err, 'Gagal mengaktifkan dataset');
+        }
+      };
+    });
+
+    tabel.querySelectorAll('[data-hapus]').forEach(btn => {
+      btn.onclick = async () => {
+        try {
+          await getJSON(`/api/datasets/${btn.dataset.hapus}`, { method: 'DELETE' });
+          await muatRiwayatDb();
+          try {
+            tampilRingkasan(await getJSON('/api/ringkasan'));
+          } catch (e) {
+            if (e.status === 409) {
+              $('hasil').hidden = true;
+              $('aktif').hidden = true;
+              $('upload').hidden = false;
+              $('alert-banner').hidden = true;
+              statusData(null);
+              setLangkah(1);
+            }
+          }
+        } catch (err) {
+          showError(err, 'Gagal menghapus dataset');
+        }
+      };
+    });
+  } catch (_) {
+    wrap.hidden = true;
   }
 }
 
@@ -687,6 +783,67 @@ function renderPrioritas(r) {
     : `<p class="chart-note" style="margin:0;">Seluruh ${unit} sudah berada di atas angka capaian keseluruhan (${pct(r.persen_sudah)}).</p>`;
 }
 
+function renderDeskriptif(res) {
+  const tabel = $('tabel-deskriptif');
+  const outEl = $('outlier-deskriptif');
+  if (!tabel) return;
+
+  const dimensi = res.dimensi || [];
+  tabel.innerHTML = `<table>
+    <thead>
+      <tr>
+        <th>Dimensi Analisis</th>
+        <th class="num">N</th>
+        <th class="num">Mean</th>
+        <th class="num">Median (Q2)</th>
+        <th>Modus</th>
+        <th class="num">Min – Maks (Range)</th>
+        <th class="num">Q1 – Q3 (IQR)</th>
+        <th class="num">Varians (s²)</th>
+        <th class="num">Std. Dev (s)</th>
+        <th class="num">CV (%)</th>
+        <th class="num">Skew / Kurt</th>
+        <th>Bentuk Distribusi</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${dimensi.map(d => `
+        <tr>
+          <td style="font-weight:600;">${esc(d.judul)}</td>
+          <td class="num">${fmt(d.n)}</td>
+          <td class="num">${fmt(d.mean, 2)}</td>
+          <td class="num">${fmt(d.median, 2)}</td>
+          <td>${esc(d.modus_teks)}</td>
+          <td class="num">${fmt(d.min)} – ${fmt(d.max)} (${fmt(d.range)})</td>
+          <td class="num">${fmt(d.q1, 2)} – ${fmt(d.q3, 2)} (${fmt(d.iqr, 2)})</td>
+          <td class="num">${fmt(d.varians, 2)}</td>
+          <td class="num">${fmt(d.std, 2)}</td>
+          <td class="num">${fmt(d.cv, 1)}%</td>
+          <td class="num">${fmt(d.skewness, 2)} / ${fmt(d.kurtosis, 2)}</td>
+          <td>${esc(d.bentuk_distribusi)}</td>
+        </tr>
+      `).join('')}
+    </tbody>
+  </table>`;
+
+  if (outEl) {
+    const denganOutlier = dimensi.filter(d => (d.outlier_tinggi?.length || 0) > 0 || (d.outlier_rendah?.length || 0) > 0);
+    if (!denganOutlier.length) {
+      outEl.innerHTML = `<p class="chart-note" style="margin:0;">Tidak ditemukan pencilan (outlier) berdasarkan batas Tukey's Fences.</p>`;
+    } else {
+      outEl.innerHTML = denganOutlier.map(d => {
+        const hi = (d.outlier_tinggi || []).map(o => `${esc(o.label)} (${fmt(o.nilai)})`).join(', ');
+        const lo = (d.outlier_rendah || []).map(o => `${esc(o.label)} (${fmt(o.nilai)})`).join(', ');
+        return `<p class="chart-note" style="margin:0.35rem 0;">
+          <strong>${esc(d.judul)}</strong> —
+          ${hi ? `Outlier tinggi (&gt; ${fmt(d.batas_atas, 1)}): ${hi}. ` : ''}
+          ${lo ? `Outlier rendah (&lt; ${fmt(d.batas_bawah, 1)}): ${lo}.` : ''}
+        </p>`;
+      }).join('');
+    }
+  }
+}
+
 function renderRekap(r) {
   $('judul-rekap').textContent = `Rekap Monitoring Wilayah (${esc(r.wilayah)})`;
   $('catatan-rekap').textContent = `Diurutkan dari persentase penyelesaian terendah. Baris bertanda merah berada `
@@ -805,6 +962,7 @@ async function initStatistik() {
         renderPrioritas(rekap);
         renderRekap(rekap);
       }),
+      getJSON(`/api/deskriptif${q}`).then(renderDeskriptif),
     ]);
 
     $('konten').classList.remove('memuat');
